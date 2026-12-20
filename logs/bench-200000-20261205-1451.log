@@ -1,0 +1,60 @@
+--- 2026-12-05 14:51:56 capture /dev/ttyACM0
+14:51:56 
+14:51:56 A2BENCH rp2040-doom, core 0 only, clk_sys 200000 kHz, DEMO1 timed demo
+14:51:56                          Chocolate Doom 3.0.0
+14:51:56 Z_Init: Init zone memory allocation daemon. 
+14:51:56 zone memory: 2003CAF8, 33508 allocated for zone
+14:51:56 M_LoadDefaults: Load system defaults.
+14:51:56 W_Init: Init WADfiles.
+14:51:56 ===========================================================================
+14:51:56                             DOOM Shareware
+14:51:56 ===========================================================================
+14:51:56  Chocolate Doom is free software, covered by the GNU General Public
+14:51:56  License.  There is NO warranty; not even for MERCHANTABILITY or FITNESS
+14:51:56  FOR A PARTICULAR PURPOSE. You are welcome to change and distribute
+14:51:56  copies under certain conditions. See the source for more information.
+14:51:56 ===========================================================================
+14:51:56 I_Init: Setting up machine state.
+14:51:56 M_Init: Init miscellaneous info.
+14:51:56 R_Init: Init DOOM refresh daemon - .........
+14:51:56 P_Init: Init Playloop state.
+14:51:56 S_Init: Setting up sound.
+14:51:56 Emulating the behavior of the 'Doom 1.9' executable.
+14:51:56 HU_Init: Setting up heads up display.
+14:51:56 ST_Init: Init status bar.
+14:51:56 A2BENCH timing started
+14:52:02 A2BENCH 250 frames, 5652 ms
+14:52:08 A2BENCH 500 frames, 11509 ms
+14:52:14 A2BENCH 750 frames, 17418 ms
+14:52:21 A2BENCH 1000 frames, 24234 ms
+14:52:28 A2BENCH 1250 frames, 31904 ms
+14:52:34 A2BENCH 1500 frames, 37634 ms
+14:52:41 A2BENCH 1750 frames, 44093 ms
+14:52:48 A2BENCH 2000 frames, 51613 ms
+14:52:54 A2BENCH 2250 frames, 57336 ms
+14:53:01 A2BENCH 2500 frames, 64703 ms
+14:53:09 A2BENCH 2750 frames, 72169 ms
+14:53:16 A2BENCH 3000 frames, 79479 ms
+14:53:23 A2BENCH 3250 frames, 86460 ms
+14:53:30 A2BENCH 3500 frames, 93609 ms
+14:53:39 A2BENCH 3750 frames, 103220 ms
+14:53:45 A2BENCH 4000 frames, 108910 ms
+14:53:53 A2BENCH 4250 frames, 116405 ms
+14:54:00 A2BENCH 4500 frames, 123637 ms
+14:54:08 A2BENCH 4750 frames, 131709 ms
+14:54:17 A2BENCH 5000 frames, 140510 ms
+14:54:18 
+14:54:18 A2BENCH RESULT clk_sys 200000 kHz, core 0 only
+14:54:18   frames 5029 in 141.535 s = 35.53 fps
+14:54:18   frame ms: min 0.5 avg 28.1 max 52.8
+14:54:18   >=50 fps   529
+14:54:18   40-50 fps  1277
+14:54:18   30-40 fps  1964
+14:54:18   20-30 fps  1250
+14:54:18   15-20 fps  9
+14:54:18   10-15 fps  0
+14:54:18   5-10 fps   0
+14:54:18   <5 fps     0
+14:54:18   doom: 5026 gametics in 4954495 realtics
+14:54:18   sound: 6872 buffers mixed, 6872 played, 0 underruns, mixing 27.7% of core 0
+14:54:18 A2BENCH END

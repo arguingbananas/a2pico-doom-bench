@@ -1,0 +1,560 @@
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index a7529243..d20b0599 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -500,9 +500,9 @@ function(add_doom_tiny SUFFIX RENDER_LIB)
+ 
+         #NO_DRAW_MENU=1
+         # SDK minimilization
+-        PICO_TIME_DEFAULT_ALARM_POOL_DISABLED=1
++        PICO_TIME_DEFAULT_ALARM_POOL_DISABLED=$<IF:$<BOOL:$<TARGET_PROPERTY:A2BENCH>>,0,1> # a2bench: USB serial needs it
+         PICO_TIME_DEFAULT_ALARM_POOL_MAX_TIMERS=1
+-        PICO_DISABLE_SHARED_IRQ_HANDLERS=1
++        $<$<STREQUAL:${PICO_PLATFORM},rp2040>:PICO_DISABLE_SHARED_IRQ_HANDLERS=1> # SDK 2.2.0 fails to link this on rp2350 with a RAM vector table
+         PICO_USE_OPTIMISTIC_SBRK=1
+ 
+         # MUSIC
+@@ -663,3 +663,28 @@ if (PICO_SDK)
+ endif()
+ 
+ 
++
++# a2bench: core-0-only timed-demo builds for the A2Pico2 Lite W card (see pico/a2bench.h).
++# One per clock: 200 MHz is the A2Pico library's setting, 270 MHz is rp2040-doom's own.
++if (PICO_SDK AND PICO_ON_DEVICE)
++    set(A2BENCH_WHX "${CMAKE_CURRENT_SOURCE_DIR}/../doom1.whx" CACHE FILEPATH "WHX level data embedded in the a2bench builds")
++    set_source_files_properties(pico/a2bench_whx.S PROPERTIES OBJECT_DEPENDS "${A2BENCH_WHX}")
++    foreach(KHZ 200000 270000)
++        set(T doom_tiny_a2bench_${KHZ})
++        add_doom_tiny(_a2bench_${KHZ} render_newhope)
++        set_target_properties(${T} PROPERTIES A2BENCH 1)
++        target_link_libraries(${T} PRIVATE tiny_settings)
++        target_sources(${T} PRIVATE pico/a2bench.c pico/a2bench_whx.S)
++        target_compile_definitions(${T} PRIVATE
++                A2BENCH=1
++                A2BENCH_KHZ=${KHZ}
++                TINY_WAD_ADDR=a2bench_whx
++                A2BENCH_WHX_PATH="${A2BENCH_WHX}"
++                PICO_SDK_STDIO_USB_TUSB_CONFIG="${PICO_SDK_PATH}/src/rp2_common/pico_stdio_usb/include/tusb_config.h"
++        )
++        pico_enable_stdio_usb(${T} 1)
++        # src/pico/tusb_config.h is for doom's USB keyboard (host); USB serial needs the SDK's device config
++        target_include_directories(${T} BEFORE PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/pico/a2bench_usb)
++        pico_enable_stdio_uart(${T} 0) # GPIO 0/1 are Apple II bus lines on the card
++    endforeach()
++endif()
+diff --git a/src/doom/d_main.c b/src/doom/d_main.c
+index 01cb20e4..f6e47815 100644
+--- a/src/doom/d_main.c
++++ b/src/doom/d_main.c
+@@ -2120,7 +2120,11 @@ void D_DoomMain (void)
+ 	if (autostart || netgame)
+ 	    G_InitNew (startskill, startepisode, startmap);
+ 	else
++#if A2BENCH
++	    G_TimeDemo (DEH_String("demo1"));  // a2bench: time DEMO1 instead of the intro loop
++#else
+ 	    D_StartTitle ();                // start up intro loop
++#endif
+     }
+ 
+     D_DoomLoop ();  // never returns
+diff --git a/src/doom/g_game.c b/src/doom/g_game.c
+index f38b5e57..50414643 100644
+--- a/src/doom/g_game.c
++++ b/src/doom/g_game.c
+@@ -115,6 +115,9 @@ boolean         sendpause;             	// send a pause event next tic
+ boolean         sendsave;             	// send a save event next tic 
+ boolean         usergame;               // ok to save / end game 
+  
++#if A2BENCH
++#include "a2bench.h"
++#endif
+ boolean         timingdemo;             // if true, exit with report on completion
+ #if !FORCE_NODRAW
+ boolean         nodrawers;              // for comparative timing purposes
+@@ -2596,6 +2599,9 @@ boolean G_CheckDemoStatus (void)
+ 
+     if (timingdemo)
+     { 
++#if A2BENCH
++        a2bench_finish(gametic, I_GetTime () - starttime);
++#endif
+         // Prevent recursive calls
+         timingdemo = false;
+         demoplayback = false;
+diff --git a/src/i_main.c b/src/i_main.c
+index 13fe30a5..46bc600e 100644
+--- a/src/i_main.c
++++ b/src/i_main.c
+@@ -40,6 +40,9 @@
+ #include "doomtype.h"
+ #include "i_system.h"
+ #include "m_argv.h"
++#if A2BENCH
++#include "a2bench.h"
++#endif
+ #if PICO_RP2350
+ #include "hardware/structs/qmi.h"
+ #endif
+@@ -63,7 +66,9 @@ int main(int argc, char **argv)
+     myargc = argc;
+     myargv = argv;
+ #endif
+-#if PICO_ON_DEVICE
++#if PICO_ON_DEVICE && A2BENCH
++    a2bench_setup_clock();
++#elif PICO_ON_DEVICE
+ #if PICO_RP2350
+     uint clkdiv = 3;
+     uint rxdelay = 2;
+@@ -91,6 +96,9 @@ int main(int argc, char **argv)
+ #if LIB_PICO_STDIO
+     stdio_init_all();
+ #endif
++#if A2BENCH
++    a2bench_wait_for_usb();
++#endif
+ #if PICO_BUILD
+     I_Init();
+ #endif
+diff --git a/src/pd_render.cpp b/src/pd_render.cpp
+index 3192d65d..1ac134f2 100644
+--- a/src/pd_render.cpp
++++ b/src/pd_render.cpp
+@@ -29,13 +29,21 @@ extern "C" {
+ #include "doom/f_finale.h"
+ #include "v_video.h"
+ #include "i_video.h"
++#if A2BENCH
++#include "a2bench.h"
++#endif
+ }
+ // todo compare with and without
+ #define USE_XIPCPY 0
++#ifndef A2BENCH
++#define A2BENCH 0
++#endif
++#if !A2BENCH // a2bench: core 0 draws everything
+ #if PICO_ON_DEVICE
+ #define USE_CORE1_FOR_FLATS 1
+ #endif
+ #define USE_CORE1_FOR_REGULAR 1
++#endif
+ #ifdef PICO_SPINLOCK_ID_OS2
+ #define RENDER_SPIN_LOCK PICO_SPINLOCK_ID_OS2
+ #else
+@@ -1853,7 +1861,7 @@ static void draw_patch_columns(int patch_num, int patch_head, int16_t *col_heads
+     const uint8_t *patch_decoder_table = get_patch_decoder_table(patch_num, pdi.decoder);
+     for(int col = 0; col < pdi.w; col++) {
+         i = col_heads[col];
+-        if (!(col & 63) && get_core_num()) {
++        if (!(col & 63) && (A2BENCH || get_core_num())) { // a2bench: core 0 mixes here too
+             restart_song_state |= 1; // we may not restart a song during this call because it may blow the stack
+             SafeUpdateSound();
+             restart_song_state &= ~1;
+@@ -2605,6 +2613,10 @@ void pd_end_frame(int wipe_start) {
+     reclip_fuzz_columns();
+ #if PICO_ON_DEVICE
+ //    gpio_put(22, 1);
++#if A2BENCH
++    I_UpdateSound();
++    a2bench_display_frame();  // stands in for core 1's display
++#endif
+     while (!sem_available(&display_frame_freed)) {
+         I_UpdateSound();
+     }
+@@ -2792,8 +2804,10 @@ void pd_end_frame(int wipe_start) {
+         draw_cast_sprite(sprite_lump);
+     }
+ #endif
++#if !A2BENCH // a2bench: core 1 isn't running
+     sem_release(&core0_done);
+     sem_acquire_blocking(&core1_done);
++#endif
+     draw_fuzz_columns();
+     DEBUG_PINS_CLR(full_render, 1);
+     NetUpdate();
+@@ -2960,6 +2974,9 @@ void pd_end_frame(int wipe_start) {
+ #endif
+     sem_release(&render_frame_ready);
+     DEBUG_PINS_CLR(start_end, 2);
++#if A2BENCH
++    a2bench_frame_done();
++#endif
+ }
+ 
+ void pd_core1_loop() {
+diff --git a/src/pico/a2bench.c b/src/pico/a2bench.c
+new file mode 100644
+index 00000000..c3c93d25
+--- /dev/null
++++ b/src/pico/a2bench.c
+@@ -0,0 +1,172 @@
++/*
++ * a2bench: see a2bench.h.
++ */
++#include <stdio.h>
++#include "pico/stdlib.h"
++#include "pico/audio.h"
++#include "hardware/clocks.h"
++#include "hardware/vreg.h"
++#include "hardware/watchdog.h"
++#if PICO_RP2350
++#include "hardware/structs/qmi.h"
++#endif
++#if LIB_PICO_STDIO_USB
++#include "pico/stdio_usb.h"
++#endif
++#include "a2bench.h"
++
++#ifndef A2BENCH_KHZ
++#define A2BENCH_KHZ 200000
++#endif
++
++volatile a2bench_t a2bench;
++
++// frame time bucket upper bounds in microseconds: 50, 40, 30, 20, 15, 10, 5 fps, then slower
++static const uint32_t bucket_us[A2BENCH_HIST_BUCKETS - 1] = {20000, 25000, 33333, 50000, 66667, 100000, 200000};
++static const char *const bucket_name[A2BENCH_HIST_BUCKETS] = {
++        ">=50 fps", "40-50 fps", "30-40 fps", "20-30 fps", "15-20 fps", "10-15 fps", "5-10 fps", "<5 fps"};
++
++static uint64_t t_first, t_last;
++static bool after_watchdog;  // the last run hung or crashed: keep USB up, don't run again
++#define SCRATCH_MAGIC 0xA2DB0000u
++static inline void note_progress(void) {
++    // survives a watchdog reboot, so the next boot can say where the run stopped
++    watchdog_hw->scratch[0] = SCRATCH_MAGIC | a2bench.state;
++    watchdog_hw->scratch[1] = a2bench.frames;
++    watchdog_update();
++}
++static uint64_t snd_start;  // the stand-in output's schedule
++static uint32_t snd_taken;
++
++void a2bench_setup_clock(void) {
++#if A2BENCH_KHZ > 200000
++    // rp2040-doom's own RP2350 setting: flash at sys/3, core at 1.30 V
++    uint clkdiv = 3;
++    uint rxdelay = 2;
++    hw_write_masked(&qmi_hw->m[0].timing,
++                    ((clkdiv << QMI_M0_TIMING_CLKDIV_LSB) & QMI_M0_TIMING_CLKDIV_BITS) |
++                    ((rxdelay << QMI_M0_TIMING_RXDELAY_LSB) & QMI_M0_TIMING_RXDELAY_BITS),
++                    QMI_M0_TIMING_CLKDIV_BITS | QMI_M0_TIMING_RXDELAY_BITS);
++    vreg_set_voltage(VREG_VOLTAGE_1_30);
++    busy_wait_us(1000);
++#endif
++    // the A2Pico library's setting is 200 MHz at the default voltage and flash timing
++    set_sys_clock_khz(A2BENCH_KHZ, true);
++    a2bench.magic = A2BENCH_MAGIC;
++    a2bench.clk_khz = clock_get_hz(clk_sys) / 1000;
++    a2bench.min_us = UINT32_MAX;
++    after_watchdog = watchdog_enable_caused_reboot() && (watchdog_hw->scratch[0] & 0xffff0000u) == SCRATCH_MAGIC;
++}
++
++void a2bench_wait_for_usb(void) {
++#if LIB_PICO_STDIO_USB
++    // give the host up to 10 s to open the port, so the start of the run is seen too
++    for (int i = 0; i < 1000 && !stdio_usb_connected(); i++) sleep_ms(10);
++    sleep_ms(200);
++#endif
++    if (after_watchdog) {
++        // the last run stopped answering; stay here with USB working, so a 1200-baud reset still reflashes
++        uint32_t state = watchdog_hw->scratch[0] & 0xffff, frames = watchdog_hw->scratch[1];
++        for (;;) {
++            printf("A2BENCH watchdog reset: the previous run stopped in state %lu after %lu timed frames\n",
++                   (unsigned long) state, (unsigned long) frames);
++            sleep_ms(3000);
++        }
++    }
++    printf("\nA2BENCH rp2040-doom, core 0 only, clk_sys %lu kHz, DEMO1 timed demo\n",
++           (unsigned long) a2bench.clk_khz);
++    a2bench.state = 1;
++    note_progress();
++    watchdog_enable(16000, true);  // a hang or crash reboots in 16 s (and then waits, see above)
++}
++
++void a2bench_frame_done(void) {
++    uint64_t now = time_us_64();
++    if (a2bench.state == 1) {
++        // the first rendered frame of the demo starts the clock (level loading isn't counted)
++        a2bench.state = 2;
++        t_first = t_last = now;
++        a2bench.snd_mixed = a2bench.snd_played = a2bench.snd_underruns = a2bench.snd_mix_us = 0;
++        snd_start = now;  // restart the output schedule, so loading time isn't counted as gaps
++        snd_taken = 0;
++        printf("A2BENCH timing started\n");
++        note_progress();
++        return;
++    }
++    if (a2bench.state != 2) return;
++    uint32_t dt = (uint32_t) (now - t_last);
++    t_last = now;
++    a2bench.frames++;
++    a2bench.total_us = (uint32_t) (now - t_first);
++    if (dt < a2bench.min_us) a2bench.min_us = dt;
++    if (dt > a2bench.max_us) a2bench.max_us = dt;
++    int b = 0;
++    while (b < A2BENCH_HIST_BUCKETS - 1 && dt >= bucket_us[b]) b++;
++    a2bench.hist[b]++;
++    note_progress();
++    if (a2bench.frames % 250 == 0)
++        printf("A2BENCH %lu frames, %lu ms\n", (unsigned long) a2bench.frames, (unsigned long) (a2bench.total_us / 1000));
++}
++
++// Stand-in for the I2S output: takes one 1024-sample buffer every 1024/49716 s, as playback would.
++// Called before each mix; any buffer that came due with none ready is an underrun (an audible gap).
++void a2bench_sound_due(void *pool_ptr) {
++    audio_buffer_pool_t *pool = (audio_buffer_pool_t *) pool_ptr;
++    watchdog_update();
++    uint64_t now = time_us_64();
++    if (!snd_start) snd_start = now;
++    for (;;) {
++        uint64_t due = snd_start + (uint64_t) snd_taken * 1024u * 1000000u / 49716u;
++        if (now < due) break;
++        audio_buffer_t *b = get_full_audio_buffer(pool, false);
++        if (b) {
++            queue_free_audio_buffer(pool, b);
++            if (a2bench.state == 2) a2bench.snd_played++;
++        } else if (a2bench.state == 2) {
++            a2bench.snd_underruns++;
++        }
++        snd_taken++;
++    }
++}
++
++void a2bench_sound_mixed(uint32_t us) {
++    if (a2bench.state != 2) return;
++    a2bench.snd_mixed++;
++    a2bench.snd_mix_us += us;
++}
++
++static void report(void) {
++    uint32_t f = a2bench.frames, us = a2bench.total_us;
++    uint32_t fps100 = us ? (uint32_t) ((uint64_t) f * 100000000u / us) : 0;
++    uint32_t avg = f ? us / f : 0;
++    printf("\nA2BENCH RESULT clk_sys %lu kHz, core 0 only\n", (unsigned long) a2bench.clk_khz);
++    printf("  frames %lu in %lu.%03lu s = %lu.%02lu fps\n", (unsigned long) f,
++           (unsigned long) (us / 1000000), (unsigned long) (us / 1000 % 1000),
++           (unsigned long) (fps100 / 100), (unsigned long) (fps100 % 100));
++    printf("  frame ms: min %lu.%01lu avg %lu.%01lu max %lu.%01lu\n",
++           (unsigned long) (a2bench.min_us / 1000), (unsigned long) (a2bench.min_us / 100 % 10),
++           (unsigned long) (avg / 1000), (unsigned long) (avg / 100 % 10),
++           (unsigned long) (a2bench.max_us / 1000), (unsigned long) (a2bench.max_us / 100 % 10));
++    for (int b = 0; b < A2BENCH_HIST_BUCKETS; b++)
++        printf("  %-10s %lu\n", bucket_name[b], (unsigned long) a2bench.hist[b]);
++    printf("  doom: %lu gametics in %lu realtics\n", (unsigned long) a2bench.gametics,
++           (unsigned long) a2bench.realtics);
++    uint32_t mix_pct10 = us ? (uint32_t) ((uint64_t) a2bench.snd_mix_us * 1000u / us) : 0;
++    printf("  sound: %lu buffers mixed, %lu played, %lu underruns, mixing %lu.%01lu%% of core 0\n",
++           (unsigned long) a2bench.snd_mixed, (unsigned long) a2bench.snd_played,
++           (unsigned long) a2bench.snd_underruns, (unsigned long) (mix_pct10 / 10),
++           (unsigned long) (mix_pct10 % 10));
++    printf("A2BENCH END\n");
++}
++
++void a2bench_finish(int gametics, int realtics) {
++    a2bench.gametics = (uint32_t) gametics;
++    a2bench.realtics = (uint32_t) realtics;
++    a2bench.state = 3;
++    watchdog_disable();  // finished normally
++    watchdog_hw->scratch[0] = 0;
++    for (;;) {
++        report();
++        sleep_ms(3000);
++    }
++}
+diff --git a/src/pico/a2bench.h b/src/pico/a2bench.h
+new file mode 100644
+index 00000000..ed650eea
+--- /dev/null
++++ b/src/pico/a2bench.h
+@@ -0,0 +1,41 @@
++/*
++ * a2bench: measure rp2040-doom on one core of an A2Pico2 Lite W card (Pico 2 W).
++ *
++ * Core 1 is left alone (on the card it serves the Apple II bus), so core 0 renders everything,
++ * mixes the sound and stands in for the display. The build plays DEMO1 as a timed demo and
++ * reports over USB serial.
++ */
++#ifndef A2BENCH_H
++#define A2BENCH_H
++
++#include <stdint.h>
++
++#define A2BENCH_MAGIC 0x42443241u   // "A2DB" in memory
++#define A2BENCH_HIST_BUCKETS 8
++
++typedef struct {
++    uint32_t magic;
++    uint32_t state;          // 0 start, 1 loading, 2 timing, 3 done
++    uint32_t clk_khz;
++    uint32_t frames;         // frames timed (each one after the first)
++    uint32_t total_us;       // first frame end to last frame end
++    uint32_t min_us, max_us; // single frame times
++    uint32_t hist[A2BENCH_HIST_BUCKETS];
++    uint32_t gametics, realtics;
++    uint32_t snd_mixed;      // sound buffers mixed while timing
++    uint32_t snd_played;     // buffers the stand-in output took on time
++    uint32_t snd_underruns;  // times a buffer was due and none was ready
++    uint32_t snd_mix_us;     // core 0 time spent mixing while timing
++} a2bench_t;
++
++extern volatile a2bench_t a2bench;
++
++void a2bench_setup_clock(void);
++void a2bench_wait_for_usb(void);
++void a2bench_frame_done(void);
++void a2bench_display_frame(void);  // in i_video.c: takes the frame as core 1's display would
++void a2bench_sound_due(void *producer_pool);
++void a2bench_sound_mixed(uint32_t us);
++void a2bench_finish(int gametics, int realtics) __attribute__((noreturn));
++
++#endif
+diff --git a/src/pico/a2bench_usb/tusb_config.h b/src/pico/a2bench_usb/tusb_config.h
+new file mode 100644
+index 00000000..61959190
+--- /dev/null
++++ b/src/pico/a2bench_usb/tusb_config.h
+@@ -0,0 +1,3 @@
++// a2bench: the a2bench targets use the SDK's USB serial (device mode), so they need the SDK's
++// TinyUSB config, not src/pico/tusb_config.h (doom's USB keyboard, host mode).
++#include PICO_SDK_STDIO_USB_TUSB_CONFIG
+diff --git a/src/pico/a2bench_whx.S b/src/pico/a2bench_whx.S
+new file mode 100644
+index 00000000..ede08dad
+--- /dev/null
++++ b/src/pico/a2bench_whx.S
+@@ -0,0 +1,8 @@
++// a2bench: the WHX/WHD level data embedded in the firmware image (one UF2 to flash).
++    .section .rodata.a2bench_whx, "a"
++    .balign 4096
++    .global a2bench_whx
++a2bench_whx:
++    .incbin A2BENCH_WHX_PATH
++    .global a2bench_whx_end
++a2bench_whx_end:
+diff --git a/src/pico/i_picosound.c b/src/pico/i_picosound.c
+index 5b00701b..e45b9c1a 100644
+--- a/src/pico/i_picosound.c
++++ b/src/pico/i_picosound.c
+@@ -33,6 +33,14 @@
+ #include "doomtype.h"
+ #include "i_picosound.h"
+ #include "pico/audio_i2s.h"
++#if A2BENCH
++#include "a2bench.h"
++#include "hardware/timer.h"
++// a2bench: no I2S (its pins are Apple II bus lines on the card); a2bench_sound_due() plays the buffers
++static audio_buffer_t *a2bench_take(audio_connection_t *c, bool block) { return get_free_audio_buffer(c->producer_pool, block); }
++static void a2bench_give(audio_connection_t *c, audio_buffer_t *b) { queue_full_audio_buffer(c->producer_pool, b); }
++static audio_connection_t a2bench_connection = { .producer_pool_take = a2bench_take, .producer_pool_give = a2bench_give };
++#endif
+ #include "pico/binary_info.h"
+ #include "hardware/gpio.h"
+ 
+@@ -334,6 +342,10 @@ static void I_Pico_UpdateSound(void)
+     // todo note this is called from D_Main around the game loop, which is fast enough now but may not be.
+     //  we can either poll more frequently, or use IRQ but then we have to be careful with threading (both OPL and channels)
+     // todo hopefully at least we can run the AI fast enough.
++#if A2BENCH
++    a2bench_sound_due(producer_pool);
++    uint32_t a2bench_t0 = time_us_32();
++#endif
+     audio_buffer_t *buffer = take_audio_buffer(producer_pool, false);
+     if (buffer) {
+         if (music_generator) {
+@@ -403,6 +415,9 @@ static void I_Pico_UpdateSound(void)
+             }
+         }
+         give_audio_buffer(producer_pool, buffer);
++#if A2BENCH
++        a2bench_sound_mixed(time_us_32() - a2bench_t0);
++#endif
+     }
+ }
+ 
+@@ -423,6 +438,10 @@ static boolean I_Pico_InitSound(boolean _use_sfx_prefix)
+     // todo this will likely need adjustment - maybe with IRQs/double buffer & pull from audio we can make it quite small
+     producer_pool = audio_new_producer_pool(&producer_format, 2, 1024); // todo correct size
+ 
++#if A2BENCH
++    a2bench_connection.producer_pool = producer_pool;
++    producer_pool->connection = &a2bench_connection;
++#else
+     struct audio_i2s_config config = {
+             .data_pin = PICO_AUDIO_I2S_DATA_PIN,
+             .clock_pin_base = PICO_AUDIO_I2S_CLOCK_PIN_BASE,
+@@ -446,6 +465,7 @@ static boolean I_Pico_InitSound(boolean _use_sfx_prefix)
+     bool ok = audio_i2s_connect_extra(producer_pool, false, 0, 0, NULL);
+     assert(ok);
+     audio_i2s_set_enabled(true);
++#endif
+ 
+     sound_initialized = true;
+     return true;
+diff --git a/src/pico/i_video.c b/src/pico/i_video.c
+index 15bb9d7c..2a64d4a4 100644
+--- a/src/pico/i_video.c
++++ b/src/pico/i_video.c
+@@ -1115,6 +1115,21 @@ static void core1() {
+     }
+ }
+ 
++#if A2BENCH
++#include "a2bench.h"
++// a2bench: what core 1's display does at the start of each video frame, without showing anything:
++// take the finished frame and give the buffer back, and finish any screen melt at once.
++void a2bench_display_frame(void) {
++    if (sem_try_acquire(&render_frame_ready)) {
++        display_video_type = next_video_type;
++        display_frame_index = next_frame_index;
++        display_overlay_index = next_overlay_index;
++        sem_release(&display_frame_freed);
++    }
++    if (wipestate != WIPESTATE_NONE) wipe_min = 201;
++}
++#endif
++
+ #if PICO_RP2350
+ #include "hardware/structs/accessctrl.h"
+ #endif
+@@ -1125,9 +1140,11 @@ void I_InitGraphics(void)
+     sem_init(&display_frame_freed, 1, 2);
+     sem_init(&core1_launch, 0, 1);
+     pd_init();
++#if !A2BENCH // a2bench: core 1 stays free (on the card it serves the Apple II bus)
+     multicore_launch_core1(core1);
+     // wait for core1 launch as it may do malloc and we have no mutex around that
+     sem_acquire_blocking(&core1_launch);
++#endif
+ #if USE_ZONE_FOR_MALLOC
+     disallow_core1_malloc = true;
+ #endif
+diff --git a/src/pico/piconet.c b/src/pico/piconet.c
+index f0c9aa68..5a16d24c 100644
+--- a/src/pico/piconet.c
++++ b/src/pico/piconet.c
+@@ -657,6 +657,9 @@ void piconet_init() {
+     bi_decl_if_func_used(bi_2pins_with_func(PICO_DEFAULT_I2C_SDA_PIN, PICO_DEFAULT_I2C_SCL_PIN, GPIO_FUNC_I2C));
+ 
+     critical_section_init(&critsec);
++#if A2BENCH
++    return; // a2bench: no I2C, pins or timer (GPIO 18/19 are Apple II bus lines on the card)
++#endif
+     i2c_init(i2c_default, 800 * 1000);
+     gpio_set_function(PICO_DEFAULT_I2C_SDA_PIN, GPIO_FUNC_I2C);
+     gpio_set_function(PICO_DEFAULT_I2C_SCL_PIN, GPIO_FUNC_I2C);
+diff --git a/src/w_file_memory.c b/src/w_file_memory.c
+index 812823af..7020a5b3 100644
+--- a/src/w_file_memory.c
++++ b/src/w_file_memory.c
+@@ -37,6 +37,9 @@
+ #ifndef TINY_WAD_ADDR
+ #error TINY_WAD_ADDR must be specified
+ #endif
++#if A2BENCH
++extern const uint8_t a2bench_whx[];  // a2bench: the level data is embedded in the image
++#endif
+ #define wad_map_base ((const uint8_t *)TINY_WAD_ADDR)
+ // simplest thing here is to use a feature, rather than a separate feature group
+ #if WHD_SUPER_TINY

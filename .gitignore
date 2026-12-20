@@ -1,0 +1,6 @@
+# Downloads, level data and builds stay out of the repository (see README, License)
+/work/
+*.uf2
+*.wad
+*.whx
+*.whd
